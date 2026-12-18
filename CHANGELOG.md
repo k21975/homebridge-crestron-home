@@ -1,6 +1,6 @@
 # Change Log
 
-## Unreleased
+## 1.2.4-kevin.1 (2026-12-18, k21975 fork)
 
 * Fix child bridge crashing on every start with `Cannot Bridge more than 149 Accessories`.
   Accessories for devices that were removed, or whose type was disabled in the config
