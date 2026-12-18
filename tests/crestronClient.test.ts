@@ -423,6 +423,21 @@ describe('CrestronClient connection recovery', () => {
     expect(client.lastFetchOk).toBe(false);
   });
 
+  it('is ok when the door lock endpoint does not exist (404 on older firmware)', async () => {
+    mockHealthyController();
+    mockAxios.onGet('/doorlocks').reply(404);
+    await client.getDevices(['Dimmer', 'DoorLock']);
+    expect(client.lastFetchOk).toBe(true);
+  });
+
+  it('is not ok when the door lock endpoint errors, so locks are never treated as deleted', async () => {
+    mockAxios.onGet('/doorlocks').reply(500);
+    mockHealthyController();
+    const devices = await client.getDevices(['Dimmer', 'DoorLock']);
+    expect(devices).toHaveLength(1); // the rest of the data is still used for state updates
+    expect(client.lastFetchOk).toBe(false);
+  });
+
   it('is not ok when login fails', async () => {
     mockAxios.onGet('/login').reply(500);
     await client.getDevices(['Dimmer']);

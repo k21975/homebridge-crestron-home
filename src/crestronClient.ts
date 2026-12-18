@@ -114,7 +114,7 @@ export class CrestronClient {
   // while the update interval keeps starting new ones.
   private REQUEST_TIMEOUT_MILLIS = 10 * 1000;
 
-  // True only when the last getDevices() call reached the controller and parsed its data.
+  // True only when the last getDevices() call got the controller's complete device list.
   // getDevices() returns [] on failure too, so callers use this to tell "failed" from "empty".
   public lastFetchOk = false;
 
@@ -152,14 +152,26 @@ export class CrestronClient {
         return [];
       }
 
+      // Door locks and security devices fall back to an empty list on error, since older
+      // firmware doesn't have those endpoints. Only a 404 means "no such endpoint": any other
+      // error means we didn't get the full list, so it must not count as a complete fetch
+      // (otherwise stale accessory cleanup would remove every lock after one bad request).
+      let optionalEndpointFailed = false;
+      const emptyIfMissing = <T>(empty: T) => (error: unknown) => {
+        if (!axios.isAxiosError(error) || error.response?.status !== 404) {
+          optionalEndpointFailed = true;
+        }
+        return empty;
+      };
+
       const crestronData = await Promise.all([
         this.axiosClient.get('/rooms'),
         this.axiosClient.get('/scenes'),
         this.axiosClient.get('/devices'),
         this.axiosClient.get('/shades'),
         this.axiosClient.get('/thermostats'),
-        this.axiosClient.get('/doorlocks').catch(() => ({ data: { doorLocks: [] } })), // Handle if endpoint doesn't exist
-        this.axiosClient.get('/securitydevices').catch(() => ({ data: { securityDevices: [] } })), // Handle if endpoint doesn't exist
+        this.axiosClient.get('/doorlocks').catch(emptyIfMissing({ data: { doorLocks: [] } })),
+        this.axiosClient.get('/securitydevices').catch(emptyIfMissing({ data: { securityDevices: [] } })),
       ]);
 
       this.rooms = crestronData[0].data.rooms;
@@ -315,7 +327,7 @@ export class CrestronClient {
       // }
 
       // this.log.debug('Get Devices response: ', devices);
-      this.lastFetchOk = true;
+      this.lastFetchOk = !optionalEndpointFailed;
       return devices;
     } catch (error) {
       this.log.error('error getting devices: ', error);
