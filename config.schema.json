@@ -48,6 +48,12 @@
         "type": "integer",
         "minimum": 10,
         "maximum": 540
+      },
+      "removeStaleAccessories": {
+        "title": "Remove accessories that no longer exist (or whose type was disabled) on startup. Default on",
+        "description": "Keeps the bridge under HomeKit's 149-accessory limit. Only runs after the controller returns its full device list.",
+        "default": true,
+        "type": "boolean"
       }
     }
   }

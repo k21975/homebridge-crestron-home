@@ -1,5 +1,21 @@
 # Change Log
 
+## 1.2.4-kevin.1 (2026-12-18, k21975 fork)
+
+* Fix child bridge crashing on every start with `Cannot Bridge more than 149 Accessories`.
+  Accessories for devices that were removed, or whose type was disabled in the config
+  (e.g. scenes), were never removed from the cache and counted toward HomeKit's limit.
+  They are now removed at startup (new `removeStaleAccessories` option, on by default).
+  Cleanup only runs after the controller returns a full, non-empty device list, so an
+  unreachable controller never wipes accessories from HomeKit.
+* Never register past the 149-accessory limit: log an error and skip the device instead
+  of crashing.
+* Errors during discovery or polling are logged instead of ending the child bridge.
+* Reconnect faster after a controller reboot: a failed poll now forces a fresh login on
+  the next poll instead of reusing the old auth key for up to 9 minutes.
+* Requests time out after 10 seconds, and a poll is skipped while the previous one is
+  still running, so a hung controller can't pile up requests.
+
 ## 1.2.2 (2026-06-13)
 
 * Thermostats: honor the `temperatureUnits` reported by Crestron (`DeciCelsius`,
