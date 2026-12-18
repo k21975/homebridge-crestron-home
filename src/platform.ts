@@ -28,10 +28,17 @@ export class CrestronHomePlatform implements DynamicPlatformPlugin {
   public crestronClient: CrestronClient;
   public readonly enabledTypes: string[] = [];
   public readonly updateInterval: number = 30 * 1000;
+  public readonly removeStaleAccessories: boolean = true;
+
+  // HomeKit allows at most 150 accessories per bridge, and the bridge itself is one of them
+  public static readonly MAX_BRIDGED_ACCESSORIES = 149;
 
   // this is used to track restored cached accessories
   public readonly accessories: PlatformAccessory[] = [];
   private crestronDevices: CrestronAccessory[] = [];
+
+  // Stops a slow controller from piling up overlapping update runs
+  private updateInProgress = false;
 
 
   constructor(
@@ -44,6 +51,7 @@ export class CrestronHomePlatform implements DynamicPlatformPlugin {
     this.enabledTypes = config.enabledTypes;
     this.crestronClient = new CrestronClient(config.crestronHost, config.token, log);
     this.updateInterval = (config.updateInterval || 30) * 1000;
+    this.removeStaleAccessories = config.removeStaleAccessories !== false; // on unless explicitly disabled
     this.log.debug('Finished initializing platform:', this.config.name);
 
     // When this event is fired it means Homebridge has restored all cached accessories from disk.
@@ -52,11 +60,14 @@ export class CrestronHomePlatform implements DynamicPlatformPlugin {
     // to start discovery of new accessories.
     this.api.on('didFinishLaunching', () => {
       log.debug('Executed didFinishLaunching callback');
-      // run the method to discover / register your devices as accessories
-      this.discoverDevices();
+      // run the method to discover / register your devices as accessories.
+      // Errors are caught here: an uncaught one ends the whole child bridge.
+      this.discoverDevices().catch(error => this.log.error('Device discovery failed, will retry on next update:', error));
 
       log.debug('Will update devices every ms:', this.updateInterval);
-      setInterval(this.updateDevices.bind(this), this.updateInterval);
+      setInterval(() => {
+        this.updateDevices().catch(error => this.log.error('Device update failed, will retry:', error));
+      }, this.updateInterval);
     });
   }
 
@@ -85,6 +96,10 @@ export class CrestronHomePlatform implements DynamicPlatformPlugin {
       crestronDevices.length = 149;
     }
     //this.log.debug(crestronDevices);
+
+    if (this.removeStaleAccessories) {
+      this.removeAccessoriesNotIn(crestronDevices);
+    }
 
     // loop over the discovered devices and register each one if it has not already been registered
     for (const device of crestronDevices) {
@@ -127,12 +142,60 @@ export class CrestronHomePlatform implements DynamicPlatformPlugin {
         // create the accessory handler for the newly create accessory
         // this is imported from `platformAccessory.ts`
         // new CrestronHomePlatformAccessory(this, accessory);
-        if (this.createCrestronAccessory(accessory)) {
-          // link the accessory to your platform
-          this.api.registerPlatformAccessories(PLUGIN_NAME, PLATFORM_NAME, [accessory]);
-          this.accessories.push(accessory);
-        }
+        this.registerNewAccessory(accessory);
       }
+    }
+  }
+
+  /**
+   * Removes cached accessories whose Crestron device no longer exists or whose type is no
+   * longer enabled. Without this they stay in the cache forever and count toward the
+   * bridge's 149-accessory limit.
+   *
+   * Only runs after a successful, non-empty fetch: getDevices() returns [] when the
+   * controller is unreachable, and treating that as "everything was deleted" would remove
+   * every accessory from HomeKit along with the user's automations.
+   */
+  removeAccessoriesNotIn(devices: CrestronDevice[]) {
+    if (!this.crestronClient.lastFetchOk || devices.length === 0) {
+      this.log.debug('Skipping stale accessory cleanup: no confirmed device list from the controller');
+      return;
+    }
+
+    const currentUuids = new Set(devices.map(device => this.api.hap.uuid.generate(device.id.toString())));
+    const stale = this.accessories.filter(accessory => !currentUuids.has(accessory.UUID));
+    if (stale.length === 0) {
+      return;
+    }
+
+    for (const accessory of stale) {
+      this.log.info('Removing accessory no longer present or enabled in Crestron Home:', accessory.displayName);
+    }
+    this.api.unregisterPlatformAccessories(PLUGIN_NAME, PLATFORM_NAME, stale);
+
+    // Remove them from our own list too, in place, since `accessories` is readonly
+    for (const accessory of stale) {
+      this.accessories.splice(this.accessories.indexOf(accessory), 1);
+    }
+  }
+
+  /**
+   * Registers a new accessory with Homebridge, unless the bridge is full. Registering past
+   * the limit throws, which used to crash the child bridge on every start.
+   */
+  registerNewAccessory(accessory: PlatformAccessory) {
+    if (this.accessories.length >= CrestronHomePlatform.MAX_BRIDGED_ACCESSORIES) {
+      this.log.error(
+        `Bridge is full (${CrestronHomePlatform.MAX_BRIDGED_ACCESSORIES} accessories), not adding:`, accessory.displayName,
+        '- disable some device types in the plugin config to make room.',
+      );
+      return;
+    }
+
+    if (this.createCrestronAccessory(accessory)) {
+      // link the accessory to your platform
+      this.api.registerPlatformAccessories(PLUGIN_NAME, PLATFORM_NAME, [accessory]);
+      this.accessories.push(accessory);
     }
   }
 
@@ -179,6 +242,21 @@ export class CrestronHomePlatform implements DynamicPlatformPlugin {
 
   async updateDevices() {
 
+    if (this.updateInProgress) {
+      this.log.debug('Previous update still running, skipping this one');
+      return;
+    }
+
+    this.updateInProgress = true;
+    try {
+      await this.updateDevicesOnce();
+    } finally {
+      this.updateInProgress = false;
+    }
+  }
+
+  private async updateDevicesOnce() {
+
     this.log.info('Updating Devices state');
     const devices = await this.crestronClient.getDevices(this.enabledTypes);
 
@@ -205,11 +283,7 @@ export class CrestronHomePlatform implements DynamicPlatformPlugin {
         const accessory = new this.api.platformAccessory(device.name, uuid);
         accessory.context.device = device;
 
-        if (this.createCrestronAccessory(accessory)) {
-          // link the accessory to your platform
-          this.api.registerPlatformAccessories(PLUGIN_NAME, PLATFORM_NAME, [accessory]);
-          this.accessories.push(accessory);
-        }
+        this.registerNewAccessory(accessory);
       }
     }
   }

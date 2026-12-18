@@ -390,3 +390,76 @@ describe('CrestronClient', () => {
     });
   });
 });
+
+describe('CrestronClient connection recovery', () => {
+  let client: CrestronClient;
+  let log: Logger;
+
+  const mockHealthyController = () => {
+    mockAxios.onGet('/login').reply(200, { authkey: 'auth-key', version: '1.0.0' });
+    mockAxios.onGet('/rooms').reply(200, { rooms: [{ id: 1, name: 'Room' }] });
+    mockAxios.onGet('/scenes').reply(200, { scenes: [] });
+    mockAxios.onGet('/devices').reply(200, { devices: [{ id: 1, name: 'Light', type: 'Dimmer', roomId: 1 }] });
+    mockAxios.onGet('/shades').reply(200, { shades: [] });
+    mockAxios.onGet('/thermostats').reply(200, { thermostats: [] });
+  };
+  const loginCount = () => mockAxios.history.get.filter(r => r.url === '/login').length;
+
+  beforeEach(() => {
+    log = { debug: jest.fn(), info: jest.fn(), warn: jest.fn(), error: jest.fn() } as unknown as Logger;
+    client = new CrestronClient('localhost', 'api-token', log);
+    mockAxios.reset();
+    mockAxios.resetHistory();
+  });
+
+  it('sets lastFetchOk only when the device list was fetched', async () => {
+    mockHealthyController();
+    await client.getDevices(['Dimmer']);
+    expect(client.lastFetchOk).toBe(true);
+
+    mockAxios.reset();
+    mockAxios.onGet('/devices').networkError();
+    await client.getDevices(['Dimmer']);
+    expect(client.lastFetchOk).toBe(false);
+  });
+
+  it('is not ok when login fails', async () => {
+    mockAxios.onGet('/login').reply(500);
+    await client.getDevices(['Dimmer']);
+    expect(client.lastFetchOk).toBe(false);
+  });
+
+  it('logs in again on the next call after a failed fetch, instead of reusing the old session', async () => {
+    mockHealthyController();
+    await client.getDevices(['Dimmer']);
+    expect(loginCount()).toBe(1);
+
+    // Controller reboots: the old auth key is rejected
+    mockAxios.resetHandlers();
+    mockAxios.onGet('/devices').reply(401);
+    mockAxios.onGet(/.*/).reply(401);
+    await client.getDevices(['Dimmer']);
+
+    // Controller is back: the next poll should log in fresh and succeed
+    mockAxios.resetHandlers();
+    mockHealthyController();
+    const devices = await client.getDevices(['Dimmer']);
+
+    expect(loginCount()).toBe(2);
+    expect(client.lastFetchOk).toBe(true);
+    expect(devices).toHaveLength(1);
+  });
+
+  it('gives up on a hung request instead of waiting forever', async () => {
+    mockAxios.onGet('/login').reply(200, { authkey: 'auth-key', version: '1.0.0' });
+    mockAxios.onGet(/.*/).timeout();
+
+    const devices = await client.getDevices(['Dimmer']);
+
+    expect(devices).toEqual([]);
+    expect(client.lastFetchOk).toBe(false);
+    const requests = mockAxios.history.get;
+    expect(requests.length).toBeGreaterThan(0);
+    requests.forEach(r => expect(r.timeout).toBe(10000));
+  });
+});

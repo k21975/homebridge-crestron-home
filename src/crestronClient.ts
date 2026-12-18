@@ -110,6 +110,14 @@ export class CrestronClient {
   private lastLogin: number = new Date().getTime() - 11 * 60 * 1000; // 11 minutes, Crestron session TTL is 10 minutes
   private NINE_MINUTES_MILLIS = 9 * 60 * 1000;
 
+  // Without a timeout, a hung controller web server leaves requests waiting forever
+  // while the update interval keeps starting new ones.
+  private REQUEST_TIMEOUT_MILLIS = 10 * 1000;
+
+  // True only when the last getDevices() call reached the controller and parsed its data.
+  // getDevices() returns [] on failure too, so callers use this to tell "failed" from "empty".
+  public lastFetchOk = false;
+
   private httpsAgent = new https.Agent({
     rejectUnauthorized: false,
   });
@@ -132,6 +140,7 @@ export class CrestronClient {
     this.log.debug('Start discovering devices...');
 
     const devices: CrestronDevice[] = [];
+    this.lastFetchOk = false;
 
     try {
       await this.login();
@@ -306,11 +315,19 @@ export class CrestronClient {
       // }
 
       // this.log.debug('Get Devices response: ', devices);
+      this.lastFetchOk = true;
       return devices;
     } catch (error) {
       this.log.error('error getting devices: ', error);
+      // The session may be dead (e.g. the controller rebooted), so log in again on the
+      // next call instead of reusing the old auth key until it would have expired.
+      this.invalidateSession();
       return [];
     }
+  }
+
+  public invalidateSession() {
+    this.lastLogin = 0;
   }
 
   public async getDevice(id: number) {
@@ -507,6 +524,7 @@ export class CrestronClient {
         {
           httpsAgent: this.httpsAgent,
           baseURL: this.crestronUri,
+          timeout: this.REQUEST_TIMEOUT_MILLIS,
           headers: {
             Accept: 'application/json',
             'Crestron-RestAPI-AuthToken': this.apiToken,
@@ -519,6 +537,7 @@ export class CrestronClient {
       const config: AxiosRequestConfig = {
         httpsAgent: this.httpsAgent,
         baseURL: this.crestronUri,
+        timeout: this.REQUEST_TIMEOUT_MILLIS,
         headers: {
           'Crestron-RestAPI-AuthKey': response.data.authkey,
         },
